@@ -48,6 +48,15 @@ jobs:
         shell: pwsh
         run: dotnet publish frmweatherwid.csproj -c Release -r win-x64 -o out
 
+      - name: Build Windows installer
+        if: env.IS_RELEASE == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y --no-progress
+          }
+          ./installer/build-installer.ps1 -SkipTests
+
       - name: Upload build artifact
         id: upload
         uses: actions/upload-artifact@v4
@@ -87,13 +96,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ github.ref_name }}'
-          ./.github/scripts/release-notes.ps1 -Version $tag.TrimStart('v') -Out notes.md
+          $ver = $tag.TrimStart('v')
+          $setup = "dist/WeatherWidgetSetup-v$ver.exe"
+          ./.github/scripts/release-notes.ps1 -Version $ver -Out notes.md
           # Asset name must stay WeatherWidget.exe — the in-app updater looks for exactly that.
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag out/WeatherWidget.exe --clobber
+            gh release upload $tag out/WeatherWidget.exe $setup --clobber
           } else {
-            gh release create $tag "out/WeatherWidget.exe#WeatherWidget.exe (Windows x64, self-contained)" --title $tag --notes-file notes.md
+            gh release create $tag "out/WeatherWidget.exe#WeatherWidget.exe (Windows x64, self-contained)" "${setup}#WeatherWidgetSetup-v${ver}.exe (Windows x64 installer)" --title $tag --notes-file notes.md
           }
 
       # ---- winget (only once the WINGET_TOKEN secret exists; releases only) ----

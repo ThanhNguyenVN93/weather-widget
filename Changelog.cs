@@ -13,6 +13,17 @@ namespace frmweatherwid
 
         public static readonly Entry[] Entries =
         [
+            new(new Version(1, 2, 6),
+                [
+                    "Tự khởi động cùng Windows mở ẩn dưới khay hệ thống (--tray) và hỗ trợ fallback bằng shortcut Startup.",
+                    "Thêm bộ cài Windows đầy đủ (WeatherWidgetSetup) không cần quyền Admin.",
+                    "Sửa lỗi trạng thái ẩn/hiện widget khi mở lại từ khay hệ thống và tránh rò rỉ tài nguyên khi đổi ngôn ngữ.",
+                ],
+                [
+                    "Windows startup now launches minimized in the tray (--tray) with Startup-folder shortcut fallback.",
+                    "Added a full per-user Windows installer (WeatherWidgetSetup) that needs no admin rights.",
+                    "Fixed widget show/hide state when launched in tray and prevented resource leaks when switching language.",
+                ]),
             new(new Version(1, 2, 5),
                 [
                     "Repo GitHub đổi tên thành weather-widget; mọi liên kết trong app đã cập nhật.",

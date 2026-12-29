@@ -27,8 +27,8 @@
     <NeutralLanguage>vi-VN</NeutralLanguage>
     <RepositoryUrl>https://github.com/ThanhNguyenVN93/weather-widget</RepositoryUrl>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
-    <Version>1.2.5</Version>
-    <FileVersion>1.2.5.0</FileVersion>
+    <Version>1.2.6</Version>
+    <FileVersion>1.2.6.0</FileVersion>
     <!-- keep "1.2.5" instead of "1.2.5+<git hash>" in Product version -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>

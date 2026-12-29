@@ -19,8 +19,13 @@ namespace frmweatherwid
         public static void Register()
         {
             if (!UpdateService.CanSelfUpdate || Environment.ProcessPath is not { } exe) return;
-            // Installed with winget → winget already lists and uninstalls it; don't show the app twice.
+            // Installed with winget or Inno Setup → they already list and uninstall it; don't show the app twice.
             if (exe.Contains(@"\Microsoft\WinGet\Packages\", StringComparison.OrdinalIgnoreCase)) return;
+            if (File.Exists(Path.Combine(Path.GetDirectoryName(exe) ?? "", "unins000.exe")))
+            {
+                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKeyPath, throwOnMissingSubKey: false); } catch { }
+                return;
+            }
             try
             {
                 using var key = Registry.CurrentUser.CreateSubKey(UninstallKeyPath);
@@ -65,6 +70,7 @@ namespace frmweatherwid
                 "taskkill /f /im WeatherWidget.exe >nul 2>&1",
                 "ping -n 3 127.0.0.1 >nul",                                                 // let the process release the exe
                 $"reg delete \"HKCU\\{RunKeyPath}\" /v {RunValueName} /f >nul 2>&1",
+                $"del /q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{AppController.StartupShortcutName}\" >nul 2>&1",
                 $"reg delete \"HKCU\\{SettingsKeyPath}\" /f >nul 2>&1",
                 "rd /s /q \"%LOCALAPPDATA%\\WeatherWidget\" >nul 2>&1",                      // logs + weather cache
                 "rd /s /q \"%TEMP%\\FrmWeatherWidget\" >nul 2>&1",                           // wallpaper cache

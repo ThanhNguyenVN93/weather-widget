@@ -8,6 +8,7 @@ namespace frmweatherwid
         private const string MutexName       = @"Local\FrmWeatherWidget.SingleInstance";
         private const string ShowEventName   = @"Local\FrmWeatherWidget.Show";
         internal const string UpdateOkEvent  = @"Local\FrmWeatherWidget.UpdateOk";
+        internal const string TrayArg         = "--tray";
         private const string UpdatedArg      = "--updated-from";
         private const string UpdateFailedArg = "--update-failed";
         private static readonly TimeSpan UpdateHealthWindow = TimeSpan.FromSeconds(90);
@@ -43,8 +44,8 @@ namespace frmweatherwid
 
             if (!owned)
             {
-                // Already running → ask the existing instance to show itself, then quit.
-                showEvent.Set();
+                // Already running → ask the existing instance to show itself (unless launched silently with --tray), then quit.
+                if (!args.Contains(TrayArg)) showEvent.Set();
                 return;
             }
 
@@ -53,7 +54,8 @@ namespace frmweatherwid
             var options = new StartOptions(updatedFrom, updateFailed,
                                            OpenSettings: args.Contains("--settings"),
                                            OpenAbout: args.Contains("--about"),
-                                           TestApplyFile: Arg("--test-apply"));
+                                           TestApplyFile: Arg("--test-apply"),
+                                           StartInTray: args.Contains(TrayArg));
             using (var app = new AppController(options))
             {
                 // A second launch signals us → show the widgets (RequestShow marshals to the UI thread itself).
@@ -139,5 +141,5 @@ namespace frmweatherwid
         }
     }
 
-    internal sealed record StartOptions(string? UpdatedFrom, string? UpdateFailed, bool OpenSettings, bool OpenAbout, string? TestApplyFile);
+    internal sealed record StartOptions(string? UpdatedFrom, string? UpdateFailed, bool OpenSettings, bool OpenAbout, string? TestApplyFile, bool StartInTray = false);
 }

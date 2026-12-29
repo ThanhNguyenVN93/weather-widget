@@ -81,6 +81,35 @@ public class UninstallerTests
 
     [Fact]
     public void Dev_builds_never_delete_their_exe() => Assert.DoesNotContain("del /f", Uninstaller.Command(null));
+
+    [Fact]
+    public void Shortcut_roundtrip_writes_and_reads_target_path()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "WeatherWidgetTest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var lnk = Path.Combine(dir, AppController.StartupShortcutName);
+            var target = Environment.ProcessPath!;
+            AppController.WriteShortcut(lnk, target);
+            Assert.True(File.Exists(lnk));
+            Assert.Equal(target, AppController.ReadShortcutTarget(lnk), ignoreCase: true);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(@"""C:\Apps\WeatherWidget.exe"" --tray", @"C:\Apps\WeatherWidget.exe")]
+    [InlineData(@"""C:\Program Files\Weather Widget\WeatherWidget.exe"" --tray", @"C:\Program Files\Weather Widget\WeatherWidget.exe")]
+    [InlineData(@"""C:\Apps\WeatherWidget.exe""", @"C:\Apps\WeatherWidget.exe")]
+    [InlineData(@"C:\Apps\WeatherWidget.exe --tray", @"C:\Apps\WeatherWidget.exe")]
+    [InlineData(@"C:\Program Files\Weather Widget\WeatherWidget.exe --tray", @"C:\Program Files\Weather Widget\WeatherWidget.exe")]
+    [InlineData(@"C:\Program Files\Weather Widget\WeatherWidget.exe", @"C:\Program Files\Weather Widget\WeatherWidget.exe")]
+    public void ExtractExePath_handles_quoted_and_arg_commands(string command, string expected) =>
+        Assert.Equal(expected, AppController.ExtractExePath(command));
 }
 
 public class ChangelogTests

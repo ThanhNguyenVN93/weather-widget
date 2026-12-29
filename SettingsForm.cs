@@ -12,6 +12,8 @@ namespace frmweatherwid
         private const int W = 460, Pad = 16;
 
         private readonly AppController app;
+        private readonly Font headerFont = new("Segoe UI", 10.5f, FontStyle.Bold);
+        private readonly Font smallFont  = new("Segoe UI", 8.5f);
         private bool syncing;
 
         // controls that SyncValues() refreshes
@@ -46,6 +48,8 @@ namespace frmweatherwid
             {
                 L.Changed       -= OnLanguageChanged;
                 app.DataChanged -= OnDataChanged;
+                headerFont.Dispose();
+                smallFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -62,7 +66,12 @@ namespace frmweatherwid
         private void Build()
         {
             SuspendLayout();
-            Controls.Clear();
+            while (Controls.Count > 0)
+            {
+                var c = Controls[0];
+                Controls.RemoveAt(0);
+                c.Dispose();
+            }
             Text = L.T("Cài đặt — Weather Widget", "Settings — Weather Widget");
             int y = Pad;
 
@@ -177,7 +186,7 @@ namespace frmweatherwid
 
         private int Header(string text, int y)
         {
-            Controls.Add(new Label { Bounds = new Rectangle(Pad, y, W - 2 * Pad, 22), Text = text, ForeColor = Accent, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) });
+            Controls.Add(new Label { Bounds = new Rectangle(Pad, y, W - 2 * Pad, 22), Text = text, ForeColor = Accent, Font = headerFont });
             return y + 26;
         }
 
@@ -187,7 +196,7 @@ namespace frmweatherwid
                 Bounds    = new Rectangle(Pad, y, small ? W - 2 * Pad : 150, small ? 38 : 22),
                 Text      = text,
                 ForeColor = small ? Color.FromArgb(150, 155, 165) : ForeColor,
-                Font      = small ? new Font("Segoe UI", 8.5f) : Font,
+                Font      = small ? smallFont : Font,
             });
 
         private CheckBox Check(string text, int y, EventHandler onChange)

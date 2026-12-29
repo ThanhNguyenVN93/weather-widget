@@ -64,6 +64,7 @@ namespace frmweatherwid
         private readonly HotkeyWindow hotkey = new();
         private readonly List<WidgetForm> widgets = [];
         private bool widgetsShown;
+        private bool disposed;
         private readonly Dictionary<(WeatherKind, bool, int), Bitmap> iconCache = [];
 
         private readonly System.Windows.Forms.Timer refreshTimer   = new() { Interval = RefreshMs };
@@ -135,6 +136,7 @@ namespace frmweatherwid
             L.Changed                          += OnLanguageChanged;
             AppSettings.Changed                += OnSettingsChanged;
 
+            widgetsShown = !options.StartInTray;
             EnsureWidgets();
             InitStartupSetting();
             Uninstaller.Register(); // shows up in Settings → Apps → Installed apps, with a working Uninstall
@@ -230,6 +232,7 @@ namespace frmweatherwid
         {
             if (disposing)
             {
+                disposed = true;
                 SystemEvents.PowerModeChanged       -= OnPowerModeChanged; // static events — must unhook
                 SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 L.Changed           -= OnLanguageChanged;
@@ -399,6 +402,7 @@ namespace frmweatherwid
                     IsLocating = true;
                     StatusChanged?.Invoke();
                     var found = await locationService.ResolveAsync();
+                    if (disposed) return;
                     IsLocating = false;
                     ApplyLocation(found);
                 }
@@ -408,6 +412,7 @@ namespace frmweatherwid
                 var aqiTask     = weatherService.GetUsAqiAsync(loc.Latitude, loc.Longitude);
                 var data        = await weatherTask;
                 var aqi         = await aqiTask;
+                if (disposed) return;
 
                 UsAqi = aqi ?? UsAqi; // keep last known AQI if this fetch failed
                 LastFetchFailed = data is null;
@@ -430,17 +435,20 @@ namespace frmweatherwid
             {
                 IsUpdating = false;
                 IsLocating = false;
-                loadingTimer.Stop();
-                refreshTimer.Interval = LastFetchFailed ? RetryMs : RefreshMs;
-                refreshTimer.Start();
-                DataChanged?.Invoke();
-                UpdateTray();
-
-                if (refreshQueued)
+                if (!disposed)
                 {
-                    bool again = relocateQueued;
-                    refreshQueued = relocateQueued = false;
-                    ui.BeginInvoke(new Action(async () => await UpdateWeatherAsync(again)));
+                    loadingTimer.Stop();
+                    refreshTimer.Interval = LastFetchFailed ? RetryMs : RefreshMs;
+                    refreshTimer.Start();
+                    DataChanged?.Invoke();
+                    UpdateTray();
+
+                    if (refreshQueued)
+                    {
+                        bool again = relocateQueued;
+                        refreshQueued = relocateQueued = false;
+                        ui.BeginInvoke(new Action(async () => await UpdateWeatherAsync(again)));
+                    }
                 }
             }
         }
@@ -604,61 +612,228 @@ namespace frmweatherwid
 
         // ================================================================== run at startup
 
-        private static string StartupCommand => $"\"{Application.ExecutablePath}\"";
+        internal const string StartupShortcutName = "Weather Widget.lnk";
+        private static string StartupCommand => $"\"{Application.ExecutablePath}\" {Program.TrayArg}";
+
+        private static string? StartupShortcutPath
+        {
+            get
+            {
+                var dir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+                return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, StartupShortcutName);
+            }
+        }
 
         /// <summary>
         /// Enable "run at startup" only on the very first launch, so unchecking it sticks.
         /// If an entry exists but points at an old exe path, repoint it to this exe.
+        /// Falls back to a Startup folder shortcut if the Run registry key cannot be written.
         /// </summary>
         private static void InitStartupSetting()
         {
+            bool firstRun = false;
             try
             {
                 using var settings = Registry.CurrentUser.CreateSubKey(SettingsKeyPath);
-                bool firstRun = settings.GetValue("StartupInitialized") is null;
-                using var run = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-
-                if (run is not null && (firstRun || run.GetValue(AppName) is not null))
-                    run.SetValue(AppName, StartupCommand);
+                firstRun = settings.GetValue("StartupInitialized") is null;
                 if (firstRun)
                     settings.SetValue("StartupInitialized", 1, RegistryValueKind.DWord);
             }
             catch (Exception ex)
             {
-                AppLog.Warn("Couldn't initialise run-at-startup", ex);
+                AppLog.Warn("Couldn't track startup initialisation", ex);
             }
+
+            if (firstRun || HasAnyStartupEntry())
+                SetStartupEntry(true);
         }
 
         public bool StartupEnabled
         {
-            get
-            {
-                try
-                {
-                    using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
-                    var value = (key?.GetValue(AppName) as string ?? "").Trim('"');
-                    return string.Equals(value, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
-                }
-                catch
-                {
-                    return false;
-                }
-            }
+            get => IsRegistryStartupEnabled() || IsShortcutStartupEnabled();
             set
+            {
+                SetStartupEntry(value);
+                DataChanged?.Invoke(); // every widget's checkbox + the Settings window reflect the real state
+            }
+        }
+
+        private static bool HasAnyStartupEntry()
+        {
+            try
+            {
+                using var run = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+                if (run?.GetValue(AppName) is not null) return true;
+            }
+            catch { }
+            return StartupShortcutPath is { } path && File.Exists(path);
+        }
+
+        private static bool IsRegistryStartupEnabled()
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+                if (key?.GetValue(AppName) is not string value) return false;
+                return string.Equals(ExtractExePath(value), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static string ExtractExePath(string command)
+        {
+            var s = command.Trim();
+            if (s.StartsWith('"'))
+            {
+                int end = s.IndexOf('"', 1);
+                return end > 1 ? s[1..end] : s.Trim('"');
+            }
+            int exeArg = s.IndexOf(".exe ", StringComparison.OrdinalIgnoreCase);
+            return exeArg >= 0 ? s[..(exeArg + 4)] : s;
+        }
+
+        private static bool IsShortcutStartupEnabled()
+        {
+            if (StartupShortcutPath is not { } path || !File.Exists(path)) return false;
+            try
+            {
+                var target = ReadShortcutTarget(path);
+                return string.Equals(target, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void SetStartupEntry(bool enable)
+        {
+            if (!enable)
             {
                 try
                 {
                     using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-                    if (key is null) return;
-                    if (value) key.SetValue(AppName, StartupCommand);
-                    else key.DeleteValue(AppName, throwOnMissingValue: false);
+                    key?.DeleteValue(AppName, throwOnMissingValue: false);
                 }
                 catch (Exception ex)
                 {
-                    AppLog.Warn("Couldn't change run-at-startup", ex);
+                    AppLog.Warn("Couldn't remove Run registry startup entry", ex);
                 }
-                DataChanged?.Invoke(); // every widget's checkbox + the Settings window reflect the real state
+                TryDeleteStartupShortcut();
+                return;
             }
+
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+                if (key is not null)
+                {
+                    key.SetValue(AppName, StartupCommand);
+                    TryDeleteStartupShortcut(); // keep a single startup entry
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Couldn't write Run registry startup entry, falling back to Startup folder", ex);
+            }
+
+            if (!TryCreateStartupShortcut())
+                AppLog.Warn("Couldn't create Startup folder shortcut either");
+        }
+
+        private static bool TryCreateStartupShortcut()
+        {
+            if (StartupShortcutPath is not { } path) return false;
+            try
+            {
+                if (Path.GetDirectoryName(path) is { Length: > 0 } dir)
+                    Directory.CreateDirectory(dir);
+                WriteShortcut(path, Application.ExecutablePath, Program.TrayArg);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Couldn't create Startup folder shortcut", ex);
+                return false;
+            }
+        }
+
+        private static void TryDeleteStartupShortcut()
+        {
+            if (StartupShortcutPath is not { } path) return;
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Couldn't delete Startup folder shortcut", ex);
+            }
+        }
+
+        internal static void WriteShortcut(string shortcutPath, string targetPath, string? arguments = null)
+        {
+            var link = (IShellLinkW)new ShellLink();
+            try
+            {
+                link.SetPath(targetPath);
+                if (!string.IsNullOrEmpty(arguments))
+                    link.SetArguments(arguments);
+                if (Path.GetDirectoryName(targetPath) is { Length: > 0 } dir)
+                    link.SetWorkingDirectory(dir);
+                link.SetDescription("Weather Widget");
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(shortcutPath, true);
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(link);
+            }
+        }
+
+        internal static string ReadShortcutTarget(string shortcutPath)
+        {
+            var link = (IShellLinkW)new ShellLink();
+            try
+            {
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(shortcutPath, 0);
+                var sb = new System.Text.StringBuilder(1024);
+                link.GetPath(sb, sb.Capacity, IntPtr.Zero, 0);
+                return sb.ToString();
+            }
+            finally
+            {
+                Marshal.FinalReleaseComObject(link);
+            }
+        }
+
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
+            void GetIDList(out IntPtr ppidl);
+            void SetIDList(IntPtr pidl);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszName, int cch);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszDir, int cch);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszArgs, int cch);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+            void GetHotkey(out short pwHotkey);
+            void SetHotkey(short wHotkey);
+            void GetShowCmd(out int piShowCmd);
+            void SetShowCmd(int iShowCmd);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszIconPath, int cch, out int piIcon);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+            void Resolve(IntPtr hwnd, uint fFlags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
         }
 
         // ================================================================== auto-update / dialogs
@@ -682,6 +857,7 @@ namespace frmweatherwid
             try
             {
                 var info = await updateService.CheckAsync(skipTag: manual ? null : AppSettings.SkipUpdateTag);
+                if (disposed) return;
                 if (info is null)
                 {
                     if (manual) Notify(L.T($"Đang dùng bản mới nhất (v{UpdateService.CurrentVersion.ToString(3)}).",
@@ -696,6 +872,7 @@ namespace frmweatherwid
                        ToolTipIcon.Info);
 
                 var file = await updateService.DownloadAsync(info);
+                if (disposed) return;
                 pendingUpdate = (file, info);
                 TryApplyPendingUpdate(force: manual);
             }
@@ -703,7 +880,7 @@ namespace frmweatherwid
             {
                 // network / GitHub down / disk: try again at the next check
                 AppLog.Warn("Update check/download failed", ex);
-                if (manual) Notify(L.T("Không kiểm tra được bản cập nhật. Sẽ thử lại sau.",
+                if (manual && !disposed) Notify(L.T("Không kiểm tra được bản cập nhật. Sẽ thử lại sau.",
                                        "Couldn't check for updates. Will try again later."), ToolTipIcon.Warning);
             }
             finally
@@ -974,7 +1151,7 @@ namespace frmweatherwid
                     images = loaded.Where(x => x.Image is not null).Select(x => (x.Image!, x.Credit)).ToList();
                 }
 
-                if (loadedWallpaperSource != source) // settings changed again while loading
+                if (disposed || loadedWallpaperSource != source) // settings changed or app exited while loading
                 {
                     images.ForEach(x => x.Image.Dispose());
                     return;
@@ -1093,7 +1270,8 @@ namespace frmweatherwid
                 {
                     var urlBase = el.GetProperty("urlbase").GetString();          // /th?id=OHR.Name_EN-US123
                     if (string.IsNullOrEmpty(urlBase)) continue;
-                    var id = urlBase[(urlBase.IndexOf("id=", StringComparison.Ordinal) + 3)..];
+                    int idx = urlBase.IndexOf("id=", StringComparison.Ordinal);
+                    var id = idx >= 0 ? urlBase[(idx + 3)..] : urlBase;
                     var credit = el.TryGetProperty("copyright", out var c) ? c.GetString() ?? "" : "";
                     list.Add(new($"https://www.bing.com{urlBase}_1024x768.jpg", SafeFileName($"bing_{id}_1024x768.jpg"), $"{credit} — Bing"));
                 }
@@ -1174,6 +1352,7 @@ namespace frmweatherwid
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 await using var stream = await Http.GetStreamAsync("https://zenquotes.io/api/quotes", cts.Token);
                 using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+                if (disposed) return;
 
                 var list = doc.RootElement.EnumerateArray()
                     .Select(el => (Text: el.GetProperty("q").GetString() ?? "", Author: el.GetProperty("a").GetString() ?? ""))
